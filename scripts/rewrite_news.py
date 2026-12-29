@@ -96,7 +96,7 @@ PIB_EN_KEYWORDS = re.compile(
 
 PIB_HI_KEYWORDS = [
     "वित्त", "वित्तीय", "अर्थव्यवस्था", "आर्थिक", "वाणिज्य", "व्यापार", "निर्यात", "आयात",
-    "उद्योग", "औद्योगिक", "विनिर्माण", "पूंजीगत वस्तु", "एमएसएमई", "जीएसटी", "कर ", "टैक्स",
+    "उद्योग", "औद्योगिक", "विनिर्माण", "पूंजीगत वस्तु", "एमएसएमई", "जीएसटी", "टैक्स",
     "आयकर", "बजट", "महंगाई", "मुद्रास्फीति", "जीडीपी", "आरबीआई", "सेबी", "बैंक", "बैंकिंग",
     "निवेश", "स्टार्टअप", "उद्यम", "पेंशन", "ऊर्जा", "पेट्रोलियम", "प्राकृतिक गैस", "इस्पात",
     "बिजली", "अवसंरचना", "बुनियादी ढांचा", "सीमा शुल्क", "टैरिफ", "डब्ल्यूटीओ", "सेमीकंडक्टर",
@@ -441,6 +441,8 @@ def build_prompt(article: dict) -> str:
         "- Exactly 2 or 3 short, complete sentences.\n"
         "- First sentence: what happened and the final result or decision.\n"
         "- Remaining sentence(s): key numbers and who is affected.\n"
+        "- Write every number in digits, with the same unit as the source (never convert lakh to million).\n"
+        "- The headline must state what happened, never ask a question.\n"
         "- Simple words, zero opinion, nothing that is not explicitly stated in the source.\n"
         "- Do NOT add any number, date, percentage, currency, or proper name not present in the source.\n"
         "\n"
@@ -534,6 +536,44 @@ def content_tokens(text: str) -> Set[str]:
     return {tok for tok in cleaned.split() if len(tok) >= 3 and tok not in STOPWORDS}
 
 
+RULES_VERSION = 3
+
+SPELLED_EN = re.compile(
+    r"\b(eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|"
+    r"fifty|sixty|seventy|eighty|ninety|hundred|thousand|point (?:one|two|three|four|five|six|seven|eight|nine))\b")
+
+SPELLED_HI = set((
+    "ग्यारह बारह तेरह चौदह पंद्रह सोलह सत्रह अठारह उन्नीस बीस इक्कीस बाईस तेईस चौबीस पच्चीस छब्बीस सत्ताईस अट्ठाईस "
+    "उनतीस तीस इकतीस बत्तीस तैंतीस चौंतीस पैंतीस छत्तीस सैंतीस अड़तीस उनतालीस चालीस इकतालीस बयालीस तैंतालीस चवालीस "
+    "चौवालीस पैंतालीस छियालीस सैंतालीस अड़तालीस उनचास पचास इक्यावन बावन तिरपन चौवन पचपन छप्पन सत्तावन अट्ठावन उनसठ "
+    "साठ इकसठ बासठ तिरसठ चौंसठ पैंसठ छियासठ सड़सठ अड़सठ उनहत्तर सत्तर इकहत्तर बहत्तर तिहत्तर चौहत्तर पचहत्तर छिहत्तर "
+    "सतहत्तर अठहत्तर उनासी अस्सी इक्यासी बयासी तिरासी चौरासी पचासी छियासी सत्तासी अट्ठासी नवासी नब्बे इक्यानवे बानवे "
+    "तिरानवे चौरानवे पचानवे छियानवे सत्तानवे अट्ठानवे निन्यानवे").split())
+
+SCALE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(lakh crore|crore|lakh|thousand|million|billion|trillion|लाख करोड़|करोड़|लाख|हजार|हज़ार)")
+
+
+def check_figures(source: str, output: str) -> str:
+    """Numbers must be digits, and each number must keep the source's unit."""
+    def norm(t: str) -> str:
+        t = t.translate(DEVANAGARI_DIGITS).lower().replace(",", "")
+        t = re.sub(r"\blmt(pa)?\b", "lakh metric tonnes", t)
+        return re.sub(r"\bmmt(pa)?\b", "million metric tonnes", t)
+    src, out = norm(source), norm(output)
+    for m in SPELLED_EN.finditer(out):
+        if m.group(0) not in src:
+            return f"number written in words: {m.group(0)}"
+    src_words = set(re.split(r"[\s,.।-]+", src))
+    for word in re.split(r"[\s,.।-]+", out):
+        if word in SPELLED_HI and word not in src_words:
+            return f"number written in words: {word}"
+    pairs = set(SCALE_RE.findall(src))
+    for number, unit in SCALE_RE.findall(out):
+        if (number, unit) not in pairs:
+            return f"figure not in source: {number} {unit}"
+    return ""
+
+
 def validate_rewrite(article: dict, headline: str, summary: str) -> Tuple[bool, str]:
     if not headline or not summary:
         return False, "blank headline or summary"
@@ -577,6 +617,12 @@ def validate_rewrite(article: dict, headline: str, summary: str) -> Tuple[bool, 
     for num in out_numbers:
         if num not in source_numbers:
             return False, f"ungrounded number: {num}"
+
+    problem = check_figures(source_corpus, f"{headline} {summary}")
+    if problem:
+        return False, problem
+    if article["language"] == "hi" and ("कितन" in headline or "क्या " in headline):
+        return False, "question headline"
 
     # Grounding check 2: mid-sentence capitalized Latin proper nouns must exist in source
     source_word_set = {
@@ -632,7 +678,7 @@ def prune_old(entries: Dict[str, dict], now_utc: dt.datetime) -> Dict[str, dict]
     kept: Dict[str, dict] = {}
     for url, item in entries.items():
         ts = parse_iso_utc(str(item.get("rewrittenAt", ""))) or parse_iso_utc(str(item.get("publishedAt", "")))
-        if ts and ts >= cutoff:
+        if ts and ts >= cutoff and item.get("v") == RULES_VERSION:
             kept[url] = item
     return kept
 
@@ -651,7 +697,7 @@ def load_rejected(path: str, now_utc: dt.datetime) -> Dict[str, str]:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
         cutoff = now_utc - dt.timedelta(days=KEEP_DAYS)
-        return {k: v for k, v in data.items() if v.startswith("v2 ") and (parse_iso_utc(v[3:]) or cutoff) > cutoff}
+        return {k: v for k, v in data.items() if v.startswith("v3 ") and (parse_iso_utc(v[3:]) or cutoff) > cutoff}
     except Exception:
         return {}
 
@@ -729,6 +775,7 @@ def main() -> int:
                 break
         if ok:
             existing[art["url"]] = {
+                "v": RULES_VERSION,
                 "url": art["url"],
                 "source": art["source"],
                 "language": art["language"],
@@ -744,7 +791,7 @@ def main() -> int:
             print(f"[Accept] ({art['language']}) {headline}")
         elif reason:
             rejected += 1
-            rejected_seen[art["url"]] = "v2 " + now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+            rejected_seen[art["url"]] = "v3 " + now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
             save_output_rejected(REJECTED_PATH, rejected_seen)
             print(f"[Reject] {art['url']} -> {reason}")
 
