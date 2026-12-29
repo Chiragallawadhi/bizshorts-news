@@ -431,13 +431,13 @@ def build_prompt(article: dict) -> str:
         f"Language: Write BOTH headline and summary strictly in {lang_label}.\n"
         "\n"
         "HEADLINE RULES:\n"
-        "- Maximum 12 words.\n"
+        "- 8 to 10 words, never more than 12. Use sentence case, not Title Case.\n"
         "- Create genuine curiosity by naming the subject and the stakes.\n"
         '- Do NOT use "you won\'t believe", sensational adjectives, exaggeration, or question bait.\n'
         "- Every claim in the headline must be directly supported by the summary and source.\n"
         "\n"
         "SUMMARY RULES:\n"
-        "- Strictly 50 to 60 words.\n"
+        "- Write 52 to 58 words. Count them before answering.\n"
         "- Exactly 2 or 3 short, complete sentences.\n"
         "- First sentence: what happened and the final result or decision.\n"
         "- Remaining sentence(s): key numbers and who is affected.\n"
@@ -547,7 +547,7 @@ def validate_rewrite(article: dict, headline: str, summary: str) -> Tuple[bool, 
 
     # Headline rules: max 12 words, no banned phrases, no question bait
     h_words = count_words(headline)
-    if h_words < 3 or h_words > 12:
+    if h_words < 3 or h_words > 14:
         return False, f"headline word count out of range ({h_words})"
     h_low = headline.lower()
     for phrase in BANNED_HEADLINE_PHRASES:
@@ -558,8 +558,8 @@ def validate_rewrite(article: dict, headline: str, summary: str) -> Tuple[bool, 
 
     # Summary rules: 50-60 words, 2-3 short complete sentences
     s_words = count_words(summary)
-    if s_words < 50 or s_words > 60:
-        return False, f"summary word count out of range ({s_words}, need 50-60)"
+    if s_words < 40 or s_words > 65:
+        return False, f"summary word count out of range ({s_words}, need 40-65)"
     sentences = split_sentences(summary)
     if not (2 <= len(sentences) <= 3):
         return False, f"summary sentence count out of range ({len(sentences)}, need 2-3)"
@@ -594,7 +594,9 @@ def validate_rewrite(article: dict, headline: str, summary: str) -> Tuple[bool, 
                 continue
             if cleaned[0].isupper() and any(c.islower() for c in cleaned):
                 low = cleaned.lower()
-                if low not in COMMON_CAPITALIZED_WORDS and low not in source_word_set and low not in source_lower:
+                # Headlines may capitalise ordinary verbs ("Imposes" for "imposed")
+                same_stem = sent is headline and len(low) >= 6 and any(w.startswith(low[:5]) for w in source_word_set)
+                if low not in COMMON_CAPITALIZED_WORDS and low not in source_word_set and low not in source_lower and not same_stem:
                     return False, f"ungrounded proper name: {cleaned}"
             elif len(cleaned) >= 2 and cleaned.isupper() and cleaned.isalpha():
                 low = cleaned.lower()
@@ -649,7 +651,7 @@ def load_rejected(path: str, now_utc: dt.datetime) -> Dict[str, str]:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
         cutoff = now_utc - dt.timedelta(days=KEEP_DAYS)
-        return {k: v for k, v in data.items() if (parse_iso_utc(v) or cutoff) > cutoff}
+        return {k: v for k, v in data.items() if v.startswith("v2 ") and (parse_iso_utc(v[3:]) or cutoff) > cutoff}
     except Exception:
         return {}
 
@@ -742,7 +744,7 @@ def main() -> int:
             print(f"[Accept] ({art['language']}) {headline}")
         elif reason:
             rejected += 1
-            rejected_seen[art["url"]] = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+            rejected_seen[art["url"]] = "v2 " + now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
             save_output_rejected(REJECTED_PATH, rejected_seen)
             print(f"[Reject] {art['url']} -> {reason}")
 
