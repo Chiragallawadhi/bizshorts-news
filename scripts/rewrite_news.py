@@ -67,8 +67,8 @@ GEMINI_ENDPOINT = (
 )
 OUTPUT_PATH = os.environ.get("REWRITES_OUTPUT_PATH", "rewrites.json")
 REJECTED_PATH = "rejected.json"
-TIME_BUDGET_SECONDS = 420
-MAX_CALLS_PER_RUN = 25
+TIME_BUDGET_SECONDS = 390
+MAX_CALLS_PER_RUN = 40
 MAX_AGE_HOURS = 48
 KEEP_DAYS = 7
 MAX_NEW_REWRITES_PER_RUN = int(os.environ.get("MAX_NEW_REWRITES_PER_RUN", "20"))
@@ -454,7 +454,7 @@ def build_prompt(article: dict) -> str:
     )
 
 
-def call_gemini(api_key: str, prompt: str) -> Optional[Tuple[str, str]]:
+def gemini_json(api_key: str, prompt: str) -> Optional[dict]:
     payload = json.dumps({
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
@@ -485,10 +485,7 @@ def call_gemini(api_key: str, prompt: str) -> Optional[Tuple[str, str]]:
                 .strip()
             )
             text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.I | re.S).strip()
-            parsed = json.loads(text)
-            headline = str(parsed.get("headline", "")).strip()
-            summary = str(parsed.get("summary", "")).strip()
-            return headline, summary
+            return json.loads(text)
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", errors="replace")[:300]
             if exc.code in (429, 500, 502, 503, 504) and attempt < MAX_RETRIES_429:
@@ -503,6 +500,30 @@ def call_gemini(api_key: str, prompt: str) -> Optional[Tuple[str, str]]:
             print(f"[Gemini] Error: {exc}", file=sys.stderr)
             return None
     return None
+
+
+def call_gemini(api_key: str, prompt: str) -> Optional[Tuple[str, str]]:
+    parsed = gemini_json(api_key, prompt)
+    if not isinstance(parsed, dict):
+        return None
+    return str(parsed.get("headline", "")).strip(), str(parsed.get("summary", "")).strip()
+
+
+def fact_check(api_key: str, article: dict, headline: str, summary: str) -> Optional[Tuple[bool, str]]:
+    """Second opinion on meaning: wrong place, group, period, actor or cause."""
+    prompt = (
+        "You are a strict fact checker. Compare the CARD with the SOURCE, claim by claim.\n"
+        "Fail the card if any number is attached to the wrong place, group, period or thing "
+        "(for example a district total described as a sub-region total), if the wrong body is "
+        "said to have done something, or if anything is not stated in the source.\n"
+        'Return ONLY JSON: {"supported": true or false, "problem": "short reason in English"}\n\n'
+        f"SOURCE HEADLINE: {article['title']}\nSOURCE TEXT:\n{article['body']}\n\n"
+        f"CARD HEADLINE: {headline}\nCARD SUMMARY: {summary}\n"
+    )
+    parsed = gemini_json(api_key, prompt)
+    if not isinstance(parsed, dict):
+        return None
+    return parsed.get("supported") is True, str(parsed.get("problem", ""))[:200]
 
 
 def split_sentences(text: str) -> List[str]:
@@ -536,7 +557,7 @@ def content_tokens(text: str) -> Set[str]:
     return {tok for tok in cleaned.split() if len(tok) >= 3 and tok not in STOPWORDS}
 
 
-RULES_VERSION = 3
+RULES_VERSION = 4
 
 SPELLED_EN = re.compile(
     r"\b(eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|"
@@ -697,7 +718,7 @@ def load_rejected(path: str, now_utc: dt.datetime) -> Dict[str, str]:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
         cutoff = now_utc - dt.timedelta(days=KEEP_DAYS)
-        return {k: v for k, v in data.items() if v.startswith("v3 ") and (parse_iso_utc(v[3:]) or cutoff) > cutoff}
+        return {k: v for k, v in data.items() if v.startswith("v4 ") and (parse_iso_utc(v[3:]) or cutoff) > cutoff}
     except Exception:
         return {}
 
@@ -772,7 +793,17 @@ def main() -> int:
             headline, summary = result
             ok, reason = validate_rewrite(art, headline, summary)
             if ok:
-                break
+                verdict = fact_check(api_key, art, headline, summary)
+                calls += 1
+                time.sleep(REQUEST_DELAY_SECONDS)
+                if verdict is None:
+                    ok, reason = False, ""  # unchecked: do not publish, try next run
+                    failures += 1
+                    break
+                ok, problem = verdict
+                if ok:
+                    break
+                reason = f"fact check: {problem}"
         if ok:
             existing[art["url"]] = {
                 "v": RULES_VERSION,
@@ -791,7 +822,7 @@ def main() -> int:
             print(f"[Accept] ({art['language']}) {headline}")
         elif reason:
             rejected += 1
-            rejected_seen[art["url"]] = "v3 " + now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+            rejected_seen[art["url"]] = "v4 " + now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
             save_output_rejected(REJECTED_PATH, rejected_seen)
             print(f"[Reject] {art['url']} -> {reason}")
 
