@@ -1,0 +1,177 @@
+[
+ {
+  "source": "CNBC-TV18",
+  "language": "en",
+  "url": "https://www.cnbctv18.com/commonfeeds/v1/cne/rss/business.xml"
+ },
+ {
+  "source": "ABP Live English",
+  "language": "en",
+  "url": "https://news.abplive.com/business/feed"
+ },
+ {
+  "source": "Global Voices",
+  "language": "en",
+  "url": "https://globalvoices.org/-/topics/economics-business/feed/"
+ },
+ {
+  "source": "The Conversation",
+  "language": "en",
+  "url": "https://theconversation.com/us/business/articles.atom"
+ },
+ {
+  "source": "The Conversation",
+  "language": "en",
+  "url": "https://theconversation.com/uk/business/articles.atom"
+ },
+ {
+  "source": "NDTV Profit",
+  "language": "en",
+  "url": "https://feeds.feedburner.com/ndtvprofit-latest"
+ },
+ {
+  "source": "CoinTelegraph",
+  "language": "en",
+  "url": "https://cointelegraph.com/rss"
+ },
+ {
+  "source": "CryptoPotato",
+  "language": "en",
+  "url": "https://cryptopotato.com/feed/"
+ },
+ {
+  "source": "Bitcoinist",
+  "language": "en",
+  "url": "https://bitcoinist.com/feed/"
+ },
+ {
+  "source": "NewsBTC",
+  "language": "en",
+  "url": "https://www.newsbtc.com/feed/"
+ },
+ {
+  "source": "CryptoSlate",
+  "language": "en",
+  "url": "https://cryptoslate.com/feed/"
+ },
+ {
+  "source": "CNBC-TV18 Market",
+  "language": "en",
+  "url": "https://www.cnbctv18.com/commonfeeds/v1/cne/rss/market.xml"
+ },
+ {
+  "source": "MarketWatch",
+  "language": "en",
+  "url": "https://feeds.content.dowjones.io/public/rss/mw_topstories"
+ },
+ {
+  "source": "U.S. Energy Information Administration",
+  "language": "en",
+  "url": "https://www.eia.gov/rss/todayinenergy.xml"
+ },
+ {
+  "source": "U.S. Securities and Exchange Commission",
+  "language": "en",
+  "url": "https://www.sec.gov/news/pressreleases.rss"
+ },
+ {
+  "source": "The Verge AI",
+  "language": "en",
+  "url": "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml"
+ },
+ {
+  "source": "Wired AI",
+  "language": "en",
+  "url": "https://www.wired.com/feed/tag/ai/latest/rss"
+ },
+ {
+  "source": "VentureBeat AI",
+  "language": "en",
+  "url": "https://feeds.feedburner.com/venturebeat/SZYF"
+ },
+ {
+  "source": "Ars Technica",
+  "language": "en",
+  "url": "https://feeds.arstechnica.com/arstechnica/technology-lab"
+ },
+ {
+  "source": "The Verge",
+  "language": "en",
+  "url": "https://www.theverge.com/rss/tech/index.xml"
+ },
+ {
+  "source": "Wired Tech",
+  "language": "en",
+  "url": "https://www.wired.com/feed/category/gear/latest/rss"
+ },
+ {
+  "source": "Wired Security",
+  "language": "en",
+  "url": "https://www.wired.com/feed/category/security/latest/rss"
+ },
+ {
+  "source": "Gadgets 360",
+  "language": "en",
+  "url": "https://feeds.feedburner.com/Gadgets360-Latest"
+ },
+ {
+  "source": "CNBC-TV18 Tech",
+  "language": "en",
+  "url": "https://www.cnbctv18.com/commonfeeds/v1/cne/rss/technology.xml"
+ },
+ {
+  "source": "Global Voices",
+  "language": "en",
+  "url": "https://globalvoices.org/-/topics/technology/feed/"
+ },
+ {
+  "source": "The Conversation",
+  "language": "en",
+  "url": "https://theconversation.com/us/technology/articles.atom"
+ },
+ {
+  "source": "The Conversation",
+  "language": "en",
+  "url": "https://theconversation.com/au/technology/articles.atom"
+ },
+ {
+  "source": "Inc42",
+  "language": "en",
+  "url": "https://inc42.com/feed/"
+ },
+ {
+  "source": "YourStory",
+  "language": "en",
+  "url": "https://yourstory.com/feed"
+ },
+ {
+  "source": "CNBC-TV18 Economy",
+  "language": "en",
+  "url": "https://www.cnbctv18.com/commonfeeds/v1/cne/rss/economy.xml"
+ },
+ {
+  "source": "U.S. Energy Information Administration",
+  "language": "en",
+  "url": "https://www.eia.gov/rss/press_rss.xml"
+ },
+ {
+  "source": "Press Information Bureau (PIB)",
+  "language": "en",
+  "url": "https://www.pib.gov.in/RssMain.aspx?ModId=6&Lang=1&Regid=3&reg=3"
+ },
+ {
+  "source": "ABP Live Hindi",
+  "language": "hi",
+  "url": "https://www.abplive.com/business/feed"
+ },
+ {
+  "source": "ABP Live Tech",
+  "language": "hi",
+  "url": "https://www.abplive.com/technology/feed"
+ },
+ {
+  "source": "Press Information Bureau (PIB)",
+  "language": "hi",
+  "url": "https://www.pib.gov.in/RssMain.aspx?ModId=6&Lang=2&Regid=3&reg=48"
+ }
+]
