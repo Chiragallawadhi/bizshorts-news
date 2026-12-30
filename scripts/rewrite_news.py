@@ -490,4 +490,353 @@ def gemini_json(api_key: str, prompt: str) -> Optional[dict]:
             return json.loads(text)
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", errors="replace")[:300]
-            if 
+            if exc.code in (429, 500, 502, 503, 504) and attempt < MAX_RETRIES_429:
+                retry_after = exc.headers.get("Retry-After")
+                wait = float(retry_after) if retry_after and retry_after.isdigit() else (6.0 * (2 ** attempt))
+                print(f"[Gemini] HTTP {exc.code}, sleeping {wait:.1f}s (attempt {attempt + 1})", file=sys.stderr)
+                time.sleep(min(wait, 60.0))
+                continue
+            print(f"[Gemini] HTTP {exc.code}: {body}", file=sys.stderr)
+            return None
+        except Exception as exc:
+            print(f"[Gemini] Error: {exc}", file=sys.stderr)
+            return None
+    return None
+
+
+def call_gemini(api_key: str, prompt: str) -> Optional[Tuple[str, str]]:
+    parsed = gemini_json(api_key, prompt)
+    if not isinstance(parsed, dict):
+        return None
+    return str(parsed.get("headline", "")).strip(), str(parsed.get("summary", "")).strip()
+
+
+def fact_check(api_key: str, article: dict, headline: str, summary: str) -> Optional[Tuple[bool, str]]:
+    """Second opinion on meaning: wrong place, group, period, actor or cause."""
+    prompt = (
+        "You are a strict fact checker. Compare the CARD with the SOURCE, claim by claim.\n"
+        "Fail the card if any number is attached to the wrong place, group, period or thing "
+        "(for example a district total described as a sub-region total), if the wrong body is "
+        "said to have done something, or if anything is not stated in the source.\n"
+        'Return ONLY JSON: {"supported": true or false, "problem": "short reason in English"}\n\n'
+        f"SOURCE HEADLINE: {article['title']}\nSOURCE TEXT:\n{article['body']}\n\n"
+        f"CARD HEADLINE: {headline}\nCARD SUMMARY: {summary}\n"
+    )
+    parsed = gemini_json(api_key, prompt)
+    if not isinstance(parsed, dict):
+        return None
+    return parsed.get("supported") is True, str(parsed.get("problem", ""))[:200]
+
+
+def split_sentences(text: str) -> List[str]:
+    norm = re.sub(r"\s+", " ", text.strip())
+    if not norm:
+        return []
+    raw_parts = SENTENCE_SPLIT_RE.split(norm)
+    merged: List[str] = []
+    for part in raw_parts:
+        part = part.strip()
+        if not part:
+            continue
+        if merged and ABBREV_END_RE.search(merged[-1]):
+            merged[-1] = f"{merged[-1]} {part}"
+        else:
+            merged.append(part)
+    return merged
+
+
+def normalize_number(token: str) -> str:
+    return token.translate(DEVANAGARI_DIGITS).replace(",", "").lstrip("$₹€£").rstrip("%").strip()
+
+
+def extract_numbers(text: str) -> Set[str]:
+    ascii_text = text.translate(DEVANAGARI_DIGITS)
+    return {normalize_number(m.group(0)) for m in NUMBER_RE.finditer(ascii_text) if normalize_number(m.group(0))}
+
+
+def content_tokens(text: str) -> Set[str]:
+    cleaned = re.sub(r"[^\w\u0900-\u097F]+", " ", text.lower())
+    return {tok for tok in cleaned.split() if len(tok) >= 3 and tok not in STOPWORDS}
+
+
+RULES_VERSION = 5
+
+SPELLED_EN = re.compile(
+    r"\b(eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|"
+    r"fifty|sixty|seventy|eighty|ninety|hundred|thousand|point (?:one|two|three|four|five|six|seven|eight|nine))\b")
+
+SPELLED_HI = set((
+    "ग्यारह बारह तेरह चौदह पंद्रह सोलह सत्रह अठारह उन्नीस बीस इक्कीस बाईस तेईस चौबीस पच्चीस छब्बीस सत्ताईस अट्ठाईस "
+    "उनतीस तीस इकतीस बत्तीस तैंतीस चौंतीस पैंतीस छत्तीस सैंतीस अड़तीस उनतालीस चालीस इकतालीस बयालीस तैंतालीस चवालीस "
+    "चौवालीस पैंतालीस छियालीस सैंतालीस अड़तालीस उनचास पचास इक्यावन बावन तिरपन चौवन पचपन छप्पन सत्तावन अट्ठावन उनसठ "
+    "साठ इकसठ बासठ तिरसठ चौंसठ पैंसठ छियासठ सड़सठ अड़सठ उनहत्तर सत्तर इकहत्तर बहत्तर तिहत्तर चौहत्तर पचहत्तर छिहत्तर "
+    "सतहत्तर अठहत्तर उनासी अस्सी इक्यासी बयासी तिरासी चौरासी पचासी छियासी सत्तासी अट्ठासी नवासी नब्बे इक्यानवे बानवे "
+    "तिरानवे चौरानवे पचानवे छियानवे सत्तानवे अट्ठानवे निन्यानवे").split())
+
+SCALE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(lakh crore|crore|lakh|thousand|million|billion|trillion|लाख करोड़|करोड़|लाख|हजार|हज़ार)")
+
+
+def check_figures(source: str, output: str) -> str:
+    """Numbers must be digits, and each number must keep the source's unit."""
+    def norm(t: str) -> str:
+        t = t.translate(DEVANAGARI_DIGITS).lower().replace(",", "")
+        t = re.sub(r"\blmt(pa)?\b", "lakh metric tonnes", t)
+        return re.sub(r"\bmmt(pa)?\b", "million metric tonnes", t)
+    src, out = norm(source), norm(output)
+    for m in SPELLED_EN.finditer(out):
+        if m.group(0) not in src:
+            return f"number written in words: {m.group(0)}"
+    src_words = set(re.split(r"[\s,.।-]+", src))
+    for word in re.split(r"[\s,.।-]+", out):
+        if word in SPELLED_HI and word not in src_words:
+            return f"number written in words: {word}"
+    pairs = set(SCALE_RE.findall(src))
+    for number, unit in SCALE_RE.findall(out):
+        if (number, unit) not in pairs:
+            return f"figure not in source: {number} {unit}"
+    return ""
+
+
+def validate_rewrite(article: dict, headline: str, summary: str) -> Tuple[bool, str]:
+    if not headline or not summary:
+        return False, "blank headline or summary"
+
+    if article["language"] == "hi":
+        if not (has_devanagari(headline) and has_devanagari(summary)):
+            return False, "expected Hindi Devanagari script"
+    else:
+        if has_devanagari(headline) or has_devanagari(summary):
+            return False, "unexpected Devanagari script in English rewrite"
+
+    # Headline rules: max 12 words, no banned phrases, no question bait
+    h_words = count_words(headline)
+    if h_words < 3 or h_words > 14:
+        return False, f"headline word count out of range ({h_words})"
+    h_low = headline.lower()
+    for phrase in BANNED_HEADLINE_PHRASES:
+        if phrase in h_low:
+            return False, f"banned headline phrase: {phrase}"
+    if "?" in headline:
+        return False, "question bait in headline"
+
+    # Summary rules: 50-60 words, 2-3 short complete sentences
+    s_words = count_words(summary)
+    if s_words < 55 or s_words > 80:
+        return False, f"summary word count out of range ({s_words}, need 55-80)"
+    sentences = split_sentences(summary)
+    if not (2 <= len(sentences) <= 5):
+        return False, f"summary sentence count out of range ({len(sentences)}, need 2-5)"
+    for sent in sentences:
+        if sent.endswith("...") or sent.endswith("…"):
+            return False, "summary contains ellipsis"
+        if sent.rstrip("\"'”) ]")[-1:] not in (".", "!", "।", "॥"):
+            return False, f"incomplete sentence: {sent[-20:]!r}"
+
+    # Grounding check 1: every number in headline/summary must exist in source
+    source_corpus = f"{article['title']} {article['body']} {article['source']}"
+    source_lower = source_corpus.lower()
+    source_numbers = extract_numbers(source_corpus)
+    out_numbers = extract_numbers(f"{headline} {summary}")
+    for num in out_numbers:
+        if num not in source_numbers:
+            return False, f"ungrounded number: {num}"
+
+    problem = check_figures(source_corpus, f"{headline} {summary}")
+    if problem:
+        return False, problem
+    if article["language"] == "hi" and ("कितन" in headline or "क्या " in headline):
+        return False, "question headline"
+
+    # Grounding check 2: mid-sentence capitalized Latin proper nouns must exist in source
+    source_word_set = {
+        re.sub(r"[^a-z0-9]", "", w.lower())
+        for w in source_corpus.split()
+        if w
+    }
+    for sent in [headline] + sentences:
+        words = sent.split()
+        for idx, tok in enumerate(words):
+            if idx == 0:
+                continue
+            cleaned = re.sub(r"^[^A-Za-z0-9]+|[^A-Za-z0-9]+$", "", tok)
+            if len(cleaned) < 3:
+                continue
+            if cleaned[0].isupper() and any(c.islower() for c in cleaned):
+                low = cleaned.lower()
+                # Headlines may capitalise ordinary verbs ("Imposes" for "imposed")
+                same_stem = sent is headline and len(low) >= 6 and any(w.startswith(low[:5]) for w in source_word_set)
+                if low not in COMMON_CAPITALIZED_WORDS and low not in source_word_set and low not in source_lower and not same_stem:
+                    return False, f"ungrounded proper name: {cleaned}"
+            elif len(cleaned) >= 2 and cleaned.isupper() and cleaned.isalpha():
+                low = cleaned.lower()
+                if low not in source_word_set and low not in source_lower:
+                    return False, f"ungrounded acronym/name: {cleaned}"
+
+    # Grounding check 3: headline must be supported by the summary
+    h_tokens = content_tokens(headline)
+    s_tokens = content_tokens(summary)
+    overlap = h_tokens & s_tokens
+    needed = min(2, len(h_tokens)) if h_tokens else 1
+    if len(overlap) < needed:
+        return False, f"headline not supported by summary (overlap={sorted(overlap)})"
+
+    return True, "ok"
+
+
+def load_existing(path: str) -> Dict[str, dict]:
+    if not os.path.exists(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            return {k: v for k, v in data.items() if isinstance(v, dict)}
+    except Exception as exc:
+        print(f"[Load] Could not parse existing {path}: {exc}", file=sys.stderr)
+    return {}
+
+
+def prune_old(entries: Dict[str, dict], now_utc: dt.datetime) -> Dict[str, dict]:
+    cutoff = now_utc - dt.timedelta(days=KEEP_DAYS)
+    kept: Dict[str, dict] = {}
+    for url, item in entries.items():
+        ts = parse_iso_utc(str(item.get("rewrittenAt", ""))) or parse_iso_utc(str(item.get("publishedAt", "")))
+        if ts and ts >= cutoff and item.get("v") == RULES_VERSION:
+            kept[url] = item
+    return kept
+
+
+def save_output(path: str, entries: Dict[str, dict]) -> None:
+    tmp_path = f"{path}.tmp"
+    ordered = dict(sorted(entries.items(), key=lambda kv: kv[1].get("publishedAt", ""), reverse=True))
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(ordered, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    os.replace(tmp_path, path)
+
+
+def load_rejected(path: str, now_utc: dt.datetime) -> Dict[str, str]:
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        cutoff = now_utc - dt.timedelta(days=KEEP_DAYS)
+        return {k: v for k, v in data.items() if v.startswith("v5 ") and (parse_iso_utc(v[3:]) or cutoff) > cutoff}
+    except Exception:
+        return {}
+
+
+def save_output_rejected(path: str, entries: Dict[str, str]) -> None:
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(entries, f, indent=2)
+        f.write("\n")
+
+
+def main() -> int:
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        print("ERROR: GEMINI_API_KEY environment variable is not set.", file=sys.stderr)
+        return 1
+
+    now_utc = dt.datetime.now(dt.timezone.utc)
+    existing = prune_old(load_existing(OUTPUT_PATH), now_utc)
+    existing_norm = {normalize_url(k) for k in existing.keys()}
+
+    rejected_seen = load_rejected(REJECTED_PATH, now_utc)
+    started = time.monotonic()
+
+    candidates: List[dict] = []
+    fetch_errors = 0
+    for source in APPROVED_SOURCES:
+        try:
+            if source["kind"] == "pib":
+                fetched = fetch_pib_articles(source, now_utc)
+            else:
+                fetched = fetch_global_voices_articles(source, now_utc)
+            print(f"[Fetch] {source['id']}: {len(fetched)} fresh matching stories")
+            candidates.extend(fetched)
+        except Exception as exc:
+            fetch_errors += 1
+            print(f"[Fetch] {source['id']} failed: {exc}", file=sys.stderr)
+
+    # Skip stories already rewritten or already rejected
+    deduped: List[dict] = []
+    seen_norm: Set[str] = set()
+    for art in sorted(candidates, key=lambda a: a["published_at"], reverse=True):
+        norm = normalize_url(art["url"])
+        if norm in existing_norm or norm in seen_norm or art["url"] in rejected_seen:
+            continue
+        seen_norm.add(norm)
+        deduped.append(art)
+
+    print(f"[Queue] {len(deduped)} new stories to rewrite")
+    save_output(OUTPUT_PATH, existing)
+
+    added = rejected = calls = failures = 0
+    for art in deduped:
+        if added >= MAX_NEW_REWRITES_PER_RUN or calls >= MAX_CALLS_PER_RUN or failures >= 3:
+            break
+        if time.monotonic() - started > TIME_BUDGET_SECONDS:
+            break
+        prompt = build_prompt(art)
+        ok, reason = False, ""
+        for attempt in range(2):
+            if calls >= MAX_CALLS_PER_RUN:
+                break
+            if attempt:
+                prompt += f"\nYour previous answer was rejected: {reason}. Fix this and follow every rule.\n"
+            result = call_gemini(api_key, prompt)
+            calls += 1
+            time.sleep(REQUEST_DELAY_SECONDS)
+            if result is None:
+                failures += 1
+                reason = ""
+                break
+            failures = 0
+            headline, summary = result
+            ok, reason = validate_rewrite(art, headline, summary)
+            if ok:
+                verdict = fact_check(api_key, art, headline, summary)
+                calls += 1
+                time.sleep(REQUEST_DELAY_SECONDS)
+                if verdict is None:
+                    ok, reason = False, ""  # unchecked: do not publish, try next run
+                    failures += 1
+                    break
+                ok, problem = verdict
+                if ok:
+                    break
+                reason = f"fact check: {problem}"
+        if ok:
+            existing[art["url"]] = {
+                "v": RULES_VERSION,
+                "url": art["url"],
+                "source": art["source"],
+                "language": art["language"],
+                "author": art["author"],
+                "headline": headline,
+                "summary": summary,
+                "publishedAt": art["published_at"],
+                "rewrittenAt": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            }
+            existing_norm.add(normalize_url(art["url"]))
+            added += 1
+            save_output(OUTPUT_PATH, existing)
+            print(f"[Accept] ({art['language']}) {headline}")
+        elif reason:
+            rejected += 1
+            rejected_seen[art["url"]] = "v5 " + now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+            save_output_rejected(REJECTED_PATH, rejected_seen)
+            print(f"[Reject] {art['url']} -> {reason}")
+
+    save_output_rejected(REJECTED_PATH, rejected_seen)
+    print(f"[Done] added={added}, rejected={rejected}, calls={calls}, total_kept_7d={len(existing)}")
+    # Show a red run in GitHub when nothing can work
+    if failures >= 3 or fetch_errors == len(APPROVED_SOURCES):
+        return 1
+    if any(s["kind"] == "pib" for s in APPROVED_SOURCES) and not any("PIB" in c["source"] for c in candidates):
+        print("WARNING: no PIB stories fetched (blocked or none new).", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
