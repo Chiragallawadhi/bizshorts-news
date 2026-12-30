@@ -432,6 +432,8 @@ def build_prompt(article: dict) -> str:
         "\n"
         "HEADLINE RULES:\n"
         "- 6 to 10 words, never more than 12. Use sentence case, not Title Case.\n"
+        "- In headline and summary, capitalise every proper name (schemes, ministries, authorities), for example Atal Pension Yojana.\n"
+        "- In English, write rupee amounts with the symbol and commas, for example ₹1,000.\n"
         "- Create genuine curiosity by naming the subject and the stakes.\n"
         '- Do NOT use "you won\'t believe", sensational adjectives, exaggeration, or question bait.\n'
         "- Every claim in the headline must be directly supported by the summary and source.\n"
