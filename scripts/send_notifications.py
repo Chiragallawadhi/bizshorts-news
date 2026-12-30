@@ -7,6 +7,7 @@ Secret: FIREBASE_SERVICE_ACCOUNT (the service account JSON). Without it, nothing
 """
 import datetime as dt
 import email.utils
+import html
 import json
 import os
 import re
@@ -40,6 +41,13 @@ def parse_date(text):
     return d if d.tzinfo else None
 
 
+def clean(text, limit=500):
+    """Plain text from a feed field, cut at a word so the message stays under FCM's 4 KB."""
+    text = re.sub(r"<[^>]+>", " ", html.unescape(text or ""))
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0] + "..."
+
+
 def title_key(title):
     return "".join(ch for ch in title.lower() if ch.isalnum() or "\u0900" <= ch <= "\u0dff")[:80]
 
@@ -67,11 +75,13 @@ def parse_feed(xml_bytes, source, language):
     for node in ET.fromstring(xml_bytes).iter():
         if node.tag.split("}")[-1] not in ("item", "entry"):
             continue
-        title = link = date = image = ""
+        title = link = date = image = summary = ""
         for child in node:
             name = child.tag.split("}")[-1]
             if name == "title":
                 title = re.sub(r"<[^>]+>", "", child.text or "").strip()
+            elif name in ("description", "summary"):
+                summary = summary or clean(child.text)
             elif name == "link":
                 link = link or (child.text or "").strip() or child.get("href", "")
             elif name in ("pubDate", "published", "updated", "date"):
@@ -84,7 +94,7 @@ def parse_feed(xml_bytes, source, language):
         published = parse_date(date)
         if title and link.startswith("http") and published:
             items.append({"url": link, "title": title, "source": source, "language": language,
-                          "published": published, "image": image, "ai": False})
+                          "published": published, "image": image, "summary": summary, "ai": False})
     return items
 
 
@@ -94,7 +104,8 @@ def candidates(now):
         published = parse_date(item.get("publishedAt", ""))
         if published and dt.timedelta(0) <= now - published <= dt.timedelta(hours=AI_MAX_AGE_H):
             found.append({"url": item["url"], "title": item["headline"], "source": item.get("source", "PIB"),
-                          "language": item.get("language", "en"), "published": published, "image": "", "ai": True})
+                          "language": item.get("language", "en"), "published": published, "image": "",
+                          "summary": clean(item.get("summary", ""), 900), "ai": True})
     feeds = load_json("feeds.json", [])
     failed = 0
     for feed in feeds:
@@ -159,7 +170,8 @@ def build_message(story):
         "topic": f"news_{story['language']}",
         "notification": notification,
         "data": {"url": story["url"], "title": story["title"][:150], "source": story["source"],
-                 "language": story["language"]},
+                 "language": story["language"], "summary": story["summary"], "imageUrl": story["image"],
+                 "publishedAt": story["published"].isoformat(), "ai": "true" if story["ai"] else "false"},
         "android": {"priority": "HIGH", "ttl": "10800s", "notification": {"channel_id": CHANNEL_ID}},
     }}
 
